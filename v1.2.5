@@ -1,0 +1,321 @@
+using BepInEx;
+using BepInEx.Logging;
+using HarmonyLib;
+using GameNetcodeStuff;
+using System.Linq;
+
+namespace LethalCompanyTemplate
+{
+    public class MyPluginInfo
+    {
+        public const string PLUGIN_GUID = "com.Bennethius.BasicChatCommands";
+        public const string PLUGIN_NAME = "BasicChatCommands";
+        public const string PLUGIN_VERSION = "1.1.0";
+    }
+
+    [BepInPlugin(MyPluginInfo.PLUGIN_GUID, MyPluginInfo.PLUGIN_NAME, MyPluginInfo.PLUGIN_VERSION)]
+    public class Plugin : BaseUnityPlugin
+    {
+        private readonly Harmony harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
+        public static ManualLogSource Log = null!;
+        private void Awake()
+        {
+            Log = Logger;
+            Log.LogInfo($"Plugin {MyPluginInfo.PLUGIN_NAME} is loaded!");
+            harmony.PatchAll();
+        }
+    }
+
+    [HarmonyPatch(typeof(HUDManager))]
+    public class ChatPatch
+    {
+        private const string keyChar = "!";
+        private const string keywordKill = "kill";
+        private const string keywordBattery = "bat";
+        private const string keywordRevive = "revive";
+        private static readonly string[] allCommands = new string[] { "!kill", "!bat", "!revive" };
+        public static float batteryStatusSet = 1f;
+        public static bool isSettingBattery = false;
+        public static bool ForceKillActive = false;
+        private static bool isLocalPlayerTyping = false;
+
+        [HarmonyPatch("SubmitChat_performed")]
+        [HarmonyPrefix]
+        private static void MarkAsLocalInput()
+        {
+            isLocalPlayerTyping = true;
+        }
+
+        [HarmonyPatch("AddChatMessage")]
+        [HarmonyPostfix]
+        private static void ClearLocalInput()
+        {
+            isLocalPlayerTyping = false;
+        }
+
+        [HarmonyPatch("AddChatMessage")]
+        [HarmonyPrefix]
+        private static bool CheckChat(string chatMessage, string nameOfUserWhoTyped)
+        {
+            var localPlayer = GameNetworkManager.Instance.localPlayerController;
+
+            if (!isLocalPlayerTyping)
+            {
+                string[] testPieces = chatMessage.Split(' ');
+                if (testPieces[0].StartsWith("!") && allCommands.Contains(testPieces[0]))
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            if (nameOfUserWhoTyped.StartsWith(localPlayer.playerUsername))
+            {
+                string[] pieces = chatMessage.Split(' ');
+                if (pieces[0].StartsWith('!') && allCommands.Contains(pieces[0]))
+                {
+                    // Kill Feature
+                    if (pieces[0] == (keyChar + keywordKill))
+                    {                
+                        if (pieces.Length == 1)
+                        {
+                            ForceKillActive = true;
+                            localPlayer.KillPlayer(UnityEngine.Vector3.zero, true, CauseOfDeath.Unknown, 1);
+                            ForceKillActive = false;
+
+                            Plugin.Log.LogInfo("Attempted to Kill Player via chat command!");
+                            return false;
+                        }
+                        else if (pieces[1] == "pieces")
+                        {
+                            ForceKillActive = true;
+                            localPlayer.KillPlayer(UnityEngine.Vector3.zero, true, CauseOfDeath.Unknown, 9);
+                            ForceKillActive = false;
+
+                            Plugin.Log.LogInfo("Attempted to Kill Player via chat command!");
+                            return false;
+                        }
+                        else
+                        {
+                            Plugin.Log.LogInfo("Invalid command format. Command '!kill' does not take parameters.");
+                            return false;
+                        }
+                    }
+                    
+                    // Flashlight Battery Settings
+                    if (pieces[0] == keyChar + keywordBattery)
+                    {
+                        if (pieces.Length > 1)
+                        {
+                            if (int.TryParse(pieces[1], out int parsedBatteryAmount))
+                            {
+                                batteryStatusSet = parsedBatteryAmount / 100f;
+                                isSettingBattery = true;
+                            }
+                            else
+                            {
+                                Plugin.Log.LogInfo("Invalid battery number format!");
+                            }
+                        }
+                        else
+                        {
+                            Plugin.Log.LogInfo("Invalid command format. Use '!bat' followed by a space, and an integer (e.g., !battery 100).");
+                        }
+                        return false;
+                    }
+
+                    // Revive Feature
+                    if (pieces[0] == (keyChar + keywordRevive))
+                    {
+                        if (!localPlayer.isPlayerDead)
+                        {
+                            Plugin.Log.LogInfo("You cannot revive because you are already alive!");
+                            return false;
+                        }
+
+                        // STEP 1: PHYSICAL CORPSE CLEANUP
+                        if (localPlayer.deadBody != null)
+                        {
+                            UnityEngine.Object.Destroy(localPlayer.deadBody.gameObject);
+                            localPlayer.deadBody = null;
+                        }
+
+                        // STEP 2: CORE CHARACTER STATE RESET
+                        localPlayer.isPlayerDead = false;
+                        localPlayer.isPlayerControlled = true;
+                        localPlayer.ResetPlayerBloodObjects();
+                        localPlayer.isClimbingLadder = false;
+                        
+                        if (!localPlayer.inSpecialInteractAnimation || localPlayer.currentTriggerInAnimationWith == null || !localPlayer.currentTriggerInAnimationWith.GetComponentInChildren<MoveToExitSpecialAnimation>())
+                        {
+                            localPlayer.clampLooking = false;
+                            localPlayer.gameplayCamera.transform.localEulerAngles = new UnityEngine.Vector3(localPlayer.gameplayCamera.transform.localEulerAngles.x, 0f, localPlayer.gameplayCamera.transform.localEulerAngles.z);
+                            localPlayer.inVehicleAnimation = false;
+                        }
+
+                        localPlayer.overridePoisonValue = false;
+                        localPlayer.disableMoveInput = false;
+                        localPlayer.ResetZAndXRotation();
+                        localPlayer.thisController.enabled = true;
+                        localPlayer.health = 100;
+                        localPlayer.hasBeenCriticallyInjured = false;
+                        localPlayer.disableLookInput = false;
+                        localPlayer.disableInteract = false;
+                        localPlayer.nightVisionRadar.enabled = false;
+                        localPlayer.voiceMuffledByEnemy = false;
+                        
+                        localPlayer.enemyWaitingForBodyRagdoll = null;
+                        localPlayer.isInElevator = true;
+                        localPlayer.isInHangarShipRoom = true;
+                        localPlayer.isInsideFactory = false;
+                        localPlayer.parentedToElevatorLastFrame = false;
+                        localPlayer.overrideGameOverSpectatePivot = null;
+                        localPlayer.setPositionOfDeadPlayer = false;
+                        localPlayer.helmetLight.enabled = false;
+                        localPlayer.Crouch(crouch: false);
+                        localPlayer.criticallyInjured = false;
+                        localPlayer.bleedingHeavily = false;
+                        localPlayer.activatingItem = false;
+                        localPlayer.twoHanded = false;
+                        localPlayer.inShockingMinigame = false;
+                        localPlayer.inSpecialInteractAnimation = false;
+                        localPlayer.freeRotationInInteractAnimation = false;
+                        localPlayer.disableSyncInAnimation = false;
+                        localPlayer.inAnimationWithEnemy = null;
+                        localPlayer.holdingWalkieTalkie = false;
+                        localPlayer.speakingToWalkieTalkie = false;
+                        localPlayer.isSinking = false;
+                        localPlayer.isUnderwater = false;
+                        localPlayer.sinkingValue = 0f;
+                        localPlayer.hinderedMultiplier = 1f;
+                        localPlayer.isMovementHindered = 0;
+                        localPlayer.sourcesCausingSinking = 0;
+                        localPlayer.carryWeight = 1f;
+                        
+                        localPlayer.statusEffectAudio.Stop();
+                        localPlayer.DisableJetpackControlsLocally();
+                        localPlayer.mapRadarDotAnimator.SetBool("Dead", value: false);
+                        localPlayer.externalForceAutoFade = UnityEngine.Vector3.zero;
+                        
+                        if (localPlayer.playerBodyAnimator != null)
+                        {
+                            localPlayer.playerBodyAnimator.SetBool("Limp", value: false);
+                            localPlayer.playerBodyAnimator.SetBool("IsDead", value: false);
+                            localPlayer.playerBodyAnimator.Play("Alive");
+                        }
+
+                        // Restore 3D render mesh
+                        localPlayer.DisablePlayerModel(localPlayer.gameObject, enable: true, disableLocalArms: true);
+
+                        // STEP 3: TELEPORT TO ORBIT SPAWN
+                        localPlayer.TeleportPlayer(StartOfRound.Instance.playerSpawnPositions[0].position);
+                        localPlayer.cameraContainerTransform.position = localPlayer.transform.position + UnityEngine.Vector3.up * 1.8f;
+                        StartOfRound.Instance.SetPlayerObjectExtrapolate(enable: false);
+                        localPlayer.TeleportPlayer(StartOfRound.Instance.GetPlayerSpawnPosition((int)localPlayer.playerClientId, false));
+                        localPlayer.reverbPreset = StartOfRound.Instance.shipReverb;
+                        StartOfRound.Instance.SendChangedWeightEvent();
+
+                        // STEP 4: INTERFACE, VISUALS, AND CAMERAS
+                        StartOfRound.Instance.spectateCamera.gameObject.SetActive(false);
+                        localPlayer.spectatedPlayerScript = null;
+                        localPlayer.hasBegunSpectating = false;
+                        StartOfRound.Instance.SetSpectateCameraToGameOverMode(enableGameOver: false, localPlayer);
+
+                        HUDManager.Instance.RemoveSpectateUI();
+                        HUDManager.Instance.spectatingPlayerText.text = "";
+                        HUDManager.Instance.HideHUD(false);       
+                        HUDManager.Instance.UpdateHealthUI(100, hurtPlayer: false);
+                        HUDManager.Instance.spitOnCameraAlpha = 1f;
+                        HUDManager.Instance.cadaverFilter = 0f;
+                        HUDManager.Instance.SetCracksOnVisor(100f);
+                        HUDManager.Instance.gasHelmetAnimator.SetBool("GasEmitting", value: false);
+                        HUDManager.Instance.gameOverAnimator.SetTrigger("Revive1");
+
+                        // STEP 5: AUDIO ENGINE AND VOICE CHANNELS
+                        SoundManager.Instance.earsRingingTimer = 0f;
+                        SoundManager.Instance.alternateEarsRinging = false;
+                        SoundManager.Instance.playerVoicePitchTargets[localPlayer.playerClientId] = 1f;
+                        SoundManager.Instance.SetPlayerPitch(1f, (int)localPlayer.playerClientId);
+                        HUDManager.Instance.audioListenerLowPass.enabled = false;
+
+                        if (StartOfRound.Instance.voiceChatModule != null)
+                        {
+                            StartOfRound.Instance.RefreshPlayerVoicePlaybackObjects();
+                        }
+
+                        Plugin.Log.LogInfo("Successfully cleared corpse and re-instantiated local player model!");
+                        return false;
+                    }
+                }
+                else if (pieces[0].StartsWith('!') && !allCommands.Contains(pieces[0]))
+                {
+                    Plugin.Log.LogInfo("Invalid command/Command not found");
+                    return false;
+                }
+                return true;
+            }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerControllerB))]
+    public class PlayerPatches
+    {
+        [HarmonyPatch("AllowPlayerDeath")]
+        [HarmonyPrefix]
+        private static bool OverrideDeathSafety(ref bool __result)
+        {
+            if (ChatPatch.ForceKillActive)
+            {
+                __result = true; 
+                return false;
+            }
+            return true;
+        }
+
+        [HarmonyPatch("Update")]
+        [HarmonyPostfix]
+        private static void FixDeadFlagGlitch(PlayerControllerB __instance)
+        {
+            if (__instance.isPlayerControlled && !__instance.isPlayerDead && StartOfRound.Instance.allPlayersDead)
+            {
+                StartOfRound.Instance.allPlayersDead = false;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(GrabbableObject))]
+    public class FlashlightBatteryPatch
+    {
+        [HarmonyPatch("Update")]
+        [HarmonyPrefix]
+        private static void SetFlashlightBattery(GrabbableObject __instance)
+        {
+            if (ChatPatch.isSettingBattery && __instance is FlashlightItem flashlight)
+            {
+                if (flashlight.isHeld && flashlight.playerHeldBy == GameNetworkManager.Instance.localPlayerController)
+                {
+                flashlight.insertedBattery.charge = ChatPatch.batteryStatusSet;
+                
+                flashlight.insertedBattery.empty = false;
+
+                if (ChatPatch.batteryStatusSet > 0f)
+                {
+                    flashlight.SwitchFlashlight(true);
+                    flashlight.isBeingUsed = true;
+                }
+                else
+                {
+                    flashlight.SwitchFlashlight(false);
+                    flashlight.isBeingUsed = false;
+                    flashlight.insertedBattery.empty = true;
+                }
+                
+                Plugin.Log.LogInfo($"Set held flashlight battery to {ChatPatch.batteryStatusSet * 100f}%.");
+
+                ChatPatch.isSettingBattery = false;
+                }
+            }
+        }
+    }
+}
