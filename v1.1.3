@@ -1,0 +1,188 @@
+using BepInEx;
+using BepInEx.Logging;
+using HarmonyLib;
+using GameNetcodeStuff;
+using System.Linq;
+
+namespace LethalCompanyTemplate
+{
+    public class MyPluginInfo
+    {
+        public const string PLUGIN_GUID = "com.Bennethius.BasicChatCommands";
+        public const string PLUGIN_NAME = "BasicChatCommands";
+        public const string PLUGIN_VERSION = "1.1.0";
+    }
+
+    [BepInPlugin(MyPluginInfo.PLUGIN_GUID, MyPluginInfo.PLUGIN_NAME, MyPluginInfo.PLUGIN_VERSION)]
+    [BepInDependency("baer1.ChatCommandAPI", BepInDependency.DependencyFlags.HardDependency)]
+    public class Plugin : BaseUnityPlugin
+    {
+        private readonly Harmony harmony = new Harmony(MyPluginInfo.PLUGIN_GUID);
+        public static ManualLogSource Log = null!;
+        private void Awake()
+        {
+            Log = Logger;
+            Log.LogInfo($"Plugin {MyPluginInfo.PLUGIN_NAME} is loaded!");
+            harmony.PatchAll();
+        }
+    }
+
+    [HarmonyPatch(typeof(HUDManager))]
+    public class ChatPatch
+    {
+        private const string keyChar = "!";
+        private const string keywordKill = "kill";
+        private const string keywordBattery = "bat";
+        private static readonly string[] allCommands = new string[] { "!kill", "!bat" };
+        public static float batteryStatusSet = 1f;
+        public static bool isSettingBattery = false;
+        public static bool ForceKillActive = false;
+        private static bool isLocalPlayerTyping = false;
+
+        [HarmonyPatch("SubmitChat_performed")]
+        [HarmonyPrefix]
+        private static void MarkAsLocalInput()
+        {
+            isLocalPlayerTyping = true;
+        }
+
+        [HarmonyPatch("AddChatMessage")]
+        [HarmonyPostfix]
+        private static void ClearLocalInput()
+        {
+            isLocalPlayerTyping = false;
+        }
+
+        [HarmonyPatch("AddChatMessage")]
+        [HarmonyPrefix]
+        private static bool CheckChat(string chatMessage, string nameOfUserWhoTyped)
+        {
+            var localPlayer = GameNetworkManager.Instance.localPlayerController;
+
+            if (!isLocalPlayerTyping)
+            {
+                string[] testPieces = chatMessage.Split(' ');
+                if (testPieces[0].StartsWith("!") && allCommands.Contains(testPieces[0]))
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            if (nameOfUserWhoTyped.StartsWith(localPlayer.playerUsername))
+            {
+                string[] pieces = chatMessage.Split(' ');
+                if (pieces[0].StartsWith('!') && allCommands.Contains(pieces[0]))
+                {
+                    // Kill Feature
+                    if (pieces[0] == (keyChar + keywordKill))
+                    {                
+                        if (pieces.Length == 1)
+                        {
+                            ForceKillActive = true;
+                            localPlayer.KillPlayer(UnityEngine.Vector3.zero, true, CauseOfDeath.Unknown, 1);
+                            ForceKillActive = false;
+
+                            Plugin.Log.LogInfo("Attempted to Kill Player via chat command!");
+                            return false;
+                        }
+                        else if (pieces[1] == "pieces")
+                        {
+                            ForceKillActive = true;
+                            localPlayer.KillPlayer(UnityEngine.Vector3.zero, true, CauseOfDeath.Unknown, 9);
+                            ForceKillActive = false;
+
+                            Plugin.Log.LogInfo("Attempted to Kill Player via chat command!");
+                            return false;
+                        }
+                        else
+                        {
+                            Plugin.Log.LogInfo("Invalid command format. Command '!kill' does not take parameters.");
+                            return false;
+                        }
+                    }
+                    
+                    // Flashlight Battery Settings
+                    if (pieces[0] == keyChar + keywordBattery)
+                    {
+                        if (pieces.Length > 1)
+                        {
+                            if (int.TryParse(pieces[1], out int parsedBatteryAmount))
+                            {
+                                batteryStatusSet = parsedBatteryAmount / 100f;
+                                isSettingBattery = true;
+                            }
+                            else
+                            {
+                                Plugin.Log.LogInfo("Invalid battery number format!");
+                            }
+                        }
+                        else
+                        {
+                            Plugin.Log.LogInfo("Invalid command format. Use '!bat' followed by a space, and an integer (e.g., !battery 100).");
+                        }
+                        return false;
+                    }
+                }
+                else if (pieces[0].StartsWith('!') && !allCommands.Contains(pieces[0]))
+                {
+                    Plugin.Log.LogInfo("Invalid command/Command not found");
+                    return false;
+                }
+                return true;
+            }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerControllerB))]
+    public class DeathSafetyPatch
+    {
+        [HarmonyPatch("AllowPlayerDeath")]
+        [HarmonyPrefix]
+        private static bool OverrideDeathSafety(ref bool __result)
+        {
+            if (ChatPatch.ForceKillActive)
+            {
+                __result = true; 
+                return false;
+            }
+            return true;
+        }
+    }
+
+    [HarmonyPatch(typeof(GrabbableObject))]
+    public class FlashlightBatteryPatch
+    {
+        [HarmonyPatch("Update")]
+        [HarmonyPrefix]
+        private static void SetFlashlightBattery(GrabbableObject __instance)
+        {
+            if (ChatPatch.isSettingBattery && __instance is FlashlightItem flashlight)
+            {
+                if (flashlight.isHeld && flashlight.playerHeldBy == GameNetworkManager.Instance.localPlayerController)
+                {
+                flashlight.insertedBattery.charge = ChatPatch.batteryStatusSet;
+                
+                flashlight.insertedBattery.empty = false;
+
+                if (ChatPatch.batteryStatusSet > 0f)
+                {
+                    flashlight.SwitchFlashlight(true);
+                    flashlight.isBeingUsed = true;
+                }
+                else
+                {
+                    flashlight.SwitchFlashlight(false);
+                    flashlight.isBeingUsed = false;
+                    flashlight.insertedBattery.empty = true;
+                }
+                
+                Plugin.Log.LogInfo($"Set held flashlight battery to {ChatPatch.batteryStatusSet * 100f}%.");
+
+                ChatPatch.isSettingBattery = false;
+                }
+            }
+        }
+    }
+}
